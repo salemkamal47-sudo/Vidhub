@@ -1,0 +1,16 @@
+name: Deploy to GitHub Pages
+on: { push: { branches: [main] }, workflow_dispatch: }
+permissions: { contents: read, pages: write, id-token: write }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: "${{ steps.d.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inject config
+        run: |
+          sed -i "s|https://YOUR-PROJECT.supabase.co|${{ secrets.SUPABASE_URL }}|; s|YOUR-ANON-KEY|${{ secrets.SUPABASE_ANON_KEY }}|; s|YOUR-TURNSTILE-SITEKEY|${{ secrets.TURNSTILE_SITEKEY }}|" config.js
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: . }
+      - id: d
+        uses: actions/deploy-pages@v4
