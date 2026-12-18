@@ -1,0 +1,175 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>لوحة الأدمن</title><link rel="stylesheet" href="style.css"><link rel="icon" href="icon.svg">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700;800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script></head><body>
+<header><h1>لوحة <b>الأدمن</b></h1><a href="index.html" style="color:var(--ok)">رجوع للموقع</a></header>
+<main id="app"><p class="empty">جاري التحقق…</p></main><div id="toast"></div>
+<script src="config.js"></script><script src="common.js"></script>
+<script>
+const TYPE={ad_click:'نقر على الإعلان',play:'شغّل الفيديو',watch:'شاهد'};
+let events=[],videos=[],ads=[],users=[],comments=[],stats={},online={n:0,u:0},W={step:1,mode:'now',qt:'18:00'};
+const cfgD={ad_enabled:'true',ad_hourly_limit:'5',ad_every:'1',ad_cooldown_hours:'0'};
+const money=n=>'$'+(+n||0).toFixed(2), pct=(a,b)=>b?Math.round(a/b*100)+'%':'-';
+function beep(){try{const c=new AudioContext(),o=c.createOscillator();o.connect(c.destination);o.frequency.value=880;o.start();o.stop(c.currentTime+.15)}catch(e){}}
+const group=(arr,f)=>{const m={};arr.forEach(e=>{const k=f(e);if(k)m[k]=(m[k]||0)+1});return Object.entries(m).sort((a,b)=>b[1]-a[1])};
+const hbars=items=>{const mx=Math.max(1,...items.map(i=>i[1]));return items.length?items.map(([l,v])=>`<div class="hb"><span title="${esc(l)}">${esc(l)}</span><div><i style="width:${v/mx*100}%"></i></div><b>${v}</b></div>`).join(''):'<p class="empty">مفيش بيانات.</p>'};
+
+// ---------- التحقق بخطوتين (إجباري للأدمن) ----------
+async function gate(){
+  const {data:a}=await sb.auth.mfa.getAuthenticatorAssuranceLevel(); if(a?.currentLevel==='aal2')return true;
+  const {data:f}=await sb.auth.mfa.listFactors();
+  for(const x of (f?.all||[]).filter(x=>x.status!=='verified'))await sb.auth.mfa.unenroll({factorId:x.id});
+  const ver=(f?.totp||[]).find(x=>x.status==='verified');let fid,qr='';
+  if(ver)fid=ver.id;else{const {data:en,error}=await sb.auth.mfa.enroll({factorType:'totp'});if(error){$('app').innerHTML=`<p class="empty">${esc(error.message)}</p>`;return false}
+    fid=en.id;qr=`<img src="${en.totp.qr_code}" alt="QR" style="background:#fff;padding:8px;border-radius:10px;width:200px"><p style="color:var(--m)">أو أدخل الكود يدوياً: <code>${esc(en.totp.secret)}</code></p>`}
+  $('app').innerHTML=`<div class="panel" style="max-width:420px;margin:auto"><h3>${ver?'التحقق بخطوتين':'تفعيل التحقق بخطوتين'}</h3>${ver?'':'<p>امسح الكود بتطبيق مثل Google Authenticator ثم أدخل الرقم.</p>'}${qr}<form class="row" id="mf" style="margin-top:10px"><input id="mc" inputmode="numeric" maxlength="6" placeholder="الكود (6 أرقام)" required><button>تأكيد</button></form><small id="mer" style="color:var(--a)"></small></div>`;
+  $('mf').onsubmit=async e=>{e.preventDefault();const {data:c,error:e1}=await sb.auth.mfa.challenge({factorId:fid});if(e1)return $('mer').textContent=e1.message;
+    const {error:e2}=await sb.auth.mfa.verify({factorId:fid,challengeId:c.id,code:$('mc').value.trim()});if(e2)$('mer').textContent='الكود غلط، جرب تاني.';else location.reload()};
+  return false;
+}
+async function init(){
+  const me=await getProfile();
+  if(!me||me.role!=='admin'){$('app').innerHTML='<p class="empty">الصفحة دي للأدمن فقط. سجّل دخول بحساب الأدمن من <a href="index.html" style="color:var(--ok)">الصفحة الرئيسية</a>.</p>';return}
+  if(!(await gate()))return;
+  $('app').innerHTML=`<div id="alerts"></div><div class="stats" id="stats"></div>
+  <div class="panel"><h3>آخر 14 يوم</h3><div class="lg"><span><i style="background:var(--ok)"></i>تشغيل</span> &nbsp; <span><i style="background:var(--a)"></i>نقر إعلان</span></div><div class="cols" id="days"></div></div>
+  <div class="two"><div class="panel"><h3>أكثر الفيديوهات تشغيلاً</h3><div id="topV"></div></div><div class="panel"><h3>أنشط المستخدمين</h3><div id="topU"></div></div>
+  <div class="panel"><h3>الإعلانات: نقرات</h3><div id="topA"></div></div><div class="panel"><h3>مصدر الزيارات</h3><div id="topS"></div></div>
+  <div class="panel"><h3>الأجهزة</h3><div id="topD"></div></div><div class="panel"><h3>الدول</h3><div id="topC"></div></div></div>
+  <div class="panel"><h3>إضافة فيديو</h3><div id="wiz"></div></div>
+  <div class="panel"><h3>الفيديوهات المجدولة</h3><table id="st"></table></div>
+  <div class="panel"><div class="row" style="justify-content:space-between"><h3>الفيديوهات</h3><button class="g" onclick="checkLinks()">فحص الروابط</button></div><table id="vt"></table></div>
+  <div class="panel"><h3>الإعلانات</h3><form class="row" id="adF"><input id="an" placeholder="اسم الإعلان" required style="max-width:180px"><input id="au" type="url" placeholder="رابط الإعلان" required><input id="ac" type="number" step="0.0001" min="0" placeholder="سعر النقرة $" style="max-width:130px"><button>إضافة</button></form><table id="at"></table>
+  <form class="row" id="cfgF" style="margin-top:14px;align-items:center"><select id="ae"><option value="true">الإعلانات مفعّلة</option><option value="false">الإعلانات متوقفة</option></select>
+  <label>أقصى نقرات/ساعة <input id="al" type="number" min="1" style="width:80px"></label><label>إعلان قبل كل <input id="ev" type="number" min="1" style="width:70px"> فيديو</label><label>فترة راحة <input id="cd" type="number" min="0" style="width:70px"> ساعة</label><button>حفظ</button></form>
+  <small style="color:var(--m)">الإعلانات بتتوزع عشوائياً من المفعّلين. الأرباح تقديرية حسب سعر النقرة اللي بتحطه.</small></div>
+  <div class="panel"><h3>المستخدمين</h3><table id="ut"></table></div>
+  <div class="panel"><h3>حسابات مشتركة في نفس الجهاز</h3><div id="dup"></div></div>
+  <div class="panel"><h3>التعليقات</h3><table id="ct"></table></div>
+  <div class="panel"><div class="row" style="justify-content:space-between"><h3>آخر النشاط (لحظي)</h3><button class="g" onclick="exportCsv()">تصدير CSV</button></div><table id="et"></table></div>`;
+  $('adF').onsubmit=addAd; $('cfgF').onsubmit=saveCfg; wShow();
+  const {data:st}=await sb.from('settings').select('*');const c={...cfgD};(st||[]).forEach(r=>c[r.key]=r.value);
+  $('ae').value=c.ad_enabled;$('al').value=c.ad_hourly_limit;$('ev').value=c.ad_every;$('cd').value=c.ad_cooldown_hours;
+  await load();
+  sb.channel('ev').on('postgres_changes',{event:'*',schema:'public',table:'events'},p=>{
+    if(p.eventType==='INSERT'){const e=p.new;toast(`${e.user_name}: ${TYPE[e.type]} — ${e.video_title}${e.type==='watch'?' ('+fmt(e.seconds)+')':''}`);beep()}load()}).subscribe();
+  const pc=sb.channel('online').on('presence',{event:'sync'},()=>{const s=pc.presenceState();online.n=Object.keys(s).length;online.u=Object.values(s).filter(a=>a[0]?.n).length;drawStats()}).subscribe();
+}
+async function load(){
+  const [e,v,a,u,c,s]=await Promise.all([sb.from('events').select('*').order('created_at',{ascending:false}).limit(1000),sb.from('videos').select('*').order('publish_at',{ascending:false}),
+    sb.from('ads').select('*').order('created_at'),sb.from('profiles').select('*'),sb.from('comments').select('*').order('created_at',{ascending:false}).limit(40),sb.rpc('admin_stats')]);
+  events=e.data||[];videos=v.data||[];ads=a.data||[];users=u.data||[];comments=c.data||[];stats=s.data||{};draw();
+}
+const pub=v=>new Date(v.publish_at)<=new Date();
+function draw(){drawStats();drawCharts();drawVideos();drawAds();drawUsers();drawComments();drawEvents()}
+function drawStats(){
+  if(!$('stats'))return; const of=t=>events.filter(e=>e.type===t),secs=of('watch').reduce((a,e)=>a+e.seconds,0),pc=of('watch').filter(e=>e.percent!=null);
+  const avg=pc.length?Math.round(pc.reduce((a,e)=>a+e.percent,0)/pc.length):0,br=videos.filter(v=>v.broken).length;
+  $('alerts').innerHTML=br?`<div class="alert">⚠ فيه ${br} فيديو معطل ومخفي عن الزوار. راجعهم في جدول الفيديوهات (استعادة أو حذف).</div>`:'';
+  $('stats').innerHTML=[['متصلين الآن',`${online.n} (${online.u} مسجل)`],['نقرات الإعلان',of('ad_click').length],['مرات التشغيل',of('play').length],['إجمالي المشاهدة',fmt(secs)],['متوسط الإكمال',avg+'%'],
+    ['رجعوا بعد يوم',pct(stats.r1,stats.c1)],['رجعوا خلال أسبوع',pct(stats.r7,stats.c7)],['أرباح اليوم (تقديري)',money(stats.e_today)],['آخر 30 يوم',money(stats.e_30)],['الإجمالي',money(stats.e_all)]]
+    .map(([l,n])=>`<div class="stat"><b style="font-size:1.35rem">${n}</b><span>${l}</span></div>`).join('');
+}
+function drawCharts(){
+  const of=t=>events.filter(e=>e.type===t);
+  const days=[...Array(14)].map((_,i)=>({d:new Date(Date.now()-(13-i)*864e5).toLocaleDateString('en-CA'),p:0,a:0}));
+  events.forEach(e=>{const x=days.find(z=>z.d===new Date(e.created_at).toLocaleDateString('en-CA'));if(x){if(e.type==='play')x.p++;if(e.type==='ad_click')x.a++}});
+  const mx=Math.max(1,...days.map(d=>Math.max(d.p,d.a)));
+  $('days').innerHTML=days.map(d=>`<div class="col" title="${d.d}: ${d.p} تشغيل / ${d.a} إعلان"><div class="stack" style="flex-direction:row;align-items:flex-end;gap:2px"><i style="flex:1;height:${d.p/mx*100}%;background:var(--ok)"></i><i style="flex:1;height:${d.a/mx*100}%;background:var(--a)"></i></div><small>${d.d.slice(8)}</small></div>`).join('');
+  $('topV').innerHTML=hbars(group(of('play'),e=>e.video_title).slice(0,6));$('topU').innerHTML=hbars(group(events,e=>e.user_name).slice(0,6));
+  const an=Object.fromEntries(ads.map(a=>[a.id,a.name]));$('topA').innerHTML=hbars(group(of('ad_click'),e=>an[e.ad_id]||'إعلان محذوف'));
+  $('topS').innerHTML=hbars(group(events,e=>e.source).slice(0,6));$('topD').innerHTML=hbars(group(events,e=>e.device));$('topC').innerHTML=hbars(group(events,e=>e.country).slice(0,6));
+}
+function drawVideos(){
+  const live=videos.filter(pub),sch=videos.filter(v=>!pub(v));
+  $('vt').innerHTML='<tr><th>الفيديو</th><th>القسم</th><th>إعلان</th><th>تشغيل</th><th>♥</th><th>مشاهدة</th><th>إكمال</th><th></th></tr>'+live.map(v=>{const ev=events.filter(e=>e.video_id===v.id),w=ev.filter(e=>e.type==='watch'),wp=w.filter(e=>e.percent!=null);
+    return `<tr><td>${esc(v.title)} ${v.broken?'<span class="tag" style="background:var(--a)">معطل</span>':''}${v.pinned?'<span class="tag">مثبت</span>':''}${v.ad_enabled?'':'<span class="tag">بدون إعلان</span>'}</td><td>${esc(v.category)}</td><td>${ev.filter(e=>e.type==='ad_click').length}</td><td>${v.plays}</td><td>${v.likes}</td><td>${fmt(w.reduce((a,e)=>a+e.seconds,0))}</td><td>${pct(wp.reduce((a,e)=>a+e.percent,0),wp.length*100)}</td>
+    <td><div class="row">${v.broken?`<button class="g" onclick="restore('${v.id}')">استعادة</button>`:''}<button class="g" onclick="upd('${v.id}',{pinned:${!v.pinned}})">${v.pinned?'إلغاء التثبيت':'تثبيت'}</button><button class="g" onclick="upd('${v.id}',{ad_enabled:${!v.ad_enabled}})">${v.ad_enabled?'إيقاف الإعلان':'تفعيل الإعلان'}</button><button class="g" onclick="editCat('${v.id}')">قسم</button><button class="g" onclick="del('${v.id}')">حذف</button></div></td></tr>`}).join('');
+  $('st').innerHTML=sch.length?'<tr><th>الفيديو</th><th>القسم</th><th>ينزل في</th><th></th></tr>'+sch.map(v=>`<tr><td>${esc(v.title)}</td><td>${esc(v.category)}</td><td>${new Date(v.publish_at).toLocaleString('ar-EG')}</td><td><div class="row"><button class="g" onclick="upd('${v.id}',{publish_at:new Date().toISOString(),announced:false})">انشر الآن</button><button class="g" onclick="upd('${v.id}',{publish_at:new Date(+new Date('${v.publish_at}')+864e5).toISOString()})">+ يوم</button><button class="g" onclick="del('${v.id}')">حذف</button></div></td></tr>`).join(''):'<tr><td class="empty">مفيش فيديوهات مجدولة.</td></tr>';
+}
+function drawAds(){
+  $('at').innerHTML=ads.length?'<tr><th>الإعلان</th><th>الرابط</th><th>السعر</th><th>نقرات</th><th>أرباح</th><th></th></tr>'+ads.map(a=>{const n=events.filter(e=>e.type==='ad_click'&&e.ad_id===a.id).length;
+    return `<tr><td>${esc(a.name)} ${a.active?'':'<span class="tag">متوقف</span>'}</td><td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.url)}</td><td>${money(a.cpc)}</td><td>${n}</td><td>${money(n*a.cpc)}</td><td><div class="row"><button class="g" onclick="updAd('${a.id}',{active:${!a.active}})">${a.active?'إيقاف':'تفعيل'}</button><button class="g" onclick="setCpc('${a.id}')">السعر</button><button class="g" onclick="delAd('${a.id}')">حذف</button></div></td></tr>`}).join(''):'<tr><td class="empty">أضف أول رابط إعلان.</td></tr>';
+}
+function drawUsers(){
+  const last={},cnt={};events.forEach(e=>{cnt[e.user_id]=(cnt[e.user_id]||0)+1;if(!last[e.user_id])last[e.user_id]=e.created_at});
+  $('ut').innerHTML='<tr><th>الحساب</th><th>الحالة</th><th>أحداث</th><th>آخر نشاط</th><th></th></tr>'+users.map(u=>`<tr><td>${esc(u.name)} ${u.role==='admin'?'<span class="tag">أدمن</span>':''}</td><td>${u.banned?'<span class="tag" style="background:var(--a)">محظور</span>':'نشط'}</td><td>${cnt[u.id]||0}</td><td>${last[u.id]?new Date(last[u.id]).toLocaleString('ar-EG'):'-'}</td><td>${u.role==='admin'?'':`<button class="g" onclick="ban('${u.id}',${!u.banned})">${u.banned?'فك الحظر':'حظر'}</button>`}</td></tr>`).join('');
+  const dm={};events.forEach(e=>{if(e.device_id)(dm[e.device_id]??={})[e.user_id]=e.user_name});
+  const dups=Object.entries(dm).filter(([,u])=>Object.keys(u).length>1);
+  $('dup').innerHTML=dups.length?dups.map(([d,u])=>`<div class="row" style="margin:6px 0;align-items:center"><span class="tag">جهاز ${d.slice(0,6)}</span>${Object.entries(u).map(([id,n])=>`<span>${esc(n)} <button class="g" onclick="ban('${id}',true)">حظر</button></span>`).join('')}</div>`).join(''):'<p class="empty">مفيش حسابات مشبوهة.</p>';
+}
+function drawComments(){
+  const vt=Object.fromEntries(videos.map(v=>[v.id,v.title]));
+  $('ct').innerHTML=comments.length?'<tr><th>الحساب</th><th>الفيديو</th><th>التعليق</th><th></th></tr>'+comments.map(c=>`<tr><td>${esc(c.user_name)}</td><td>${esc(vt[c.video_id]||'')}</td><td>${esc(c.body)} ${c.hidden?'<span class="tag">مخفي</span>':''}</td><td><div class="row"><button class="g" onclick="hideCm(${c.id},${!c.hidden})">${c.hidden?'إظهار':'إخفاء'}</button><button class="g" onclick="delCm(${c.id})">حذف</button></div></td></tr>`).join(''):'<tr><td class="empty">مفيش تعليقات.</td></tr>';
+}
+function drawEvents(){
+  const an=Object.fromEntries(ads.map(a=>[a.id,a.name]));
+  $('et').innerHTML=events.length?'<tr><th>الحساب</th><th>الحدث</th><th>الفيديو</th><th>المدة</th><th>الإكمال</th><th>الإعلان</th><th>الوقت</th></tr>'+events.slice(0,100).map(e=>`<tr><td>${esc(e.user_name)}</td><td><span class="tag">${TYPE[e.type]}</span></td><td>${esc(e.video_title)}</td><td>${e.type==='watch'?fmt(e.seconds):'-'}</td><td>${e.percent!=null?e.percent+'%':'-'}</td><td>${esc(an[e.ad_id]||'-')}</td><td>${new Date(e.created_at).toLocaleString('ar-EG')}</td></tr>`).join(''):'<tr><td class="empty">مفيش نشاط لسه.</td></tr>';
+}
+
+// ---------- معالج إضافة فيديو ----------
+function queueTime(hhmm){const [h,m]=hhmm.split(':').map(Number),last=Math.max(Date.now(),...videos.map(v=>+new Date(v.publish_at))),d=new Date(last);d.setHours(h,m,0,0);if(+d<=last)d.setDate(d.getDate()+1);return d}
+function when(){return W.mode==='at'&&W.at?new Date(W.at):W.mode==='queue'?queueTime(W.qt||'18:00'):new Date()}
+function wSave(){
+  if($('w_url'))W.url=$('w_url').value.trim();
+  if($('w_title')){W.title=$('w_title').value.trim();W.desc=$('w_desc').value.trim();W.thumb=$('w_thumb').value.trim()}
+  if($('w_cat'))W.cat=$('w_cat').value.trim()||W.cat;
+  const m=document.querySelector('input[name=wm]:checked');if(m){W.mode=m.value;W.at=$('w_at').value;W.qt=$('w_qt').value||'18:00'}
+  if($('w_pin')){W.pin=$('w_pin').checked;W.ad=$('w_ad').checked}
+}
+const wErr=t=>{$('w_err').textContent=t};
+function wShow(){
+  const s=W.step,names=['الرابط','التفاصيل','القسم','وقت النشر','خيارات','مراجعة'];let b='';
+  if(s===1)b=`<input id="w_url" type="url" value="${esc(W.url||'')}" placeholder="الصق رابط الفيديو (YouTube / MP4 / embed)" style="width:100%">`;
+  if(s===2)b=`<input id="w_title" value="${esc(W.title||'')}" placeholder="العنوان" style="width:100%"><textarea id="w_desc" placeholder="وصف (اختياري)">${esc(W.desc||'')}</textarea><input id="w_thumb" value="${esc(W.thumb||'')}" placeholder="رابط صورة مصغرة (اختياري)" style="width:100%;margin-top:8px">${W.thumb?`<img src="${esc(W.thumb)}" alt="" style="max-width:240px;border-radius:10px;margin-top:8px;display:block">`:''}`;
+  if(s===3){const cs=[...new Set(videos.map(v=>v.category||'عام'))];b=`<div class="row">${cs.map(c=>`<button type="button" class="chip ${W.cat===c?'on':''}" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div><input id="w_cat" value="${esc(W.cat||'')}" placeholder="أو اكتب قسم جديد" style="margin-top:10px">`}
+  if(s===4)b=`<label><input type="radio" name="wm" value="now" ${W.mode==='now'?'checked':''}> نشر فوري</label><br><label><input type="radio" name="wm" value="at" ${W.mode==='at'?'checked':''}> تاريخ ووقت محدد <input type="datetime-local" id="w_at" value="${W.at||''}"></label><br>
+  <label><input type="radio" name="wm" value="queue" ${W.mode==='queue'?'checked':''}> الطابور اليومي: بعد آخر فيديو مجدول، الساعة <input type="time" id="w_qt" value="${W.qt||'18:00'}"></label><p id="w_q" style="color:var(--ok)"></p>`;
+  if(s===5)b=`<label><input type="checkbox" id="w_pin" ${W.pin?'checked':''}> تثبيت في أول الصفحة</label><br><label><input type="checkbox" id="w_ad" ${W.ad!==false?'checked':''}> الإعلان قبل الفيديو (بيتختار عشوائياً من إعلاناتك)</label>`;
+  if(s===6)b=`<p><b>${esc(W.title)}</b></p><p style="color:var(--m)">القسم: ${esc(W.cat||'عام')} · النشر: ${when().toLocaleString('ar-EG')}${W.pin?' · مثبت':''}${W.ad===false?' · بدون إعلان':''}</p>${W.thumb?`<img src="${esc(W.thumb)}" alt="" style="max-width:240px;border-radius:10px">`:''}`;
+  $('wiz').innerHTML=`<div class="row" style="margin-bottom:12px">${names.map((n,i)=>`<span class="tag" style="${i+1===s?'background:var(--a)':''}">${i+1}. ${n}</span>`).join('')}</div>${b}
+  <div class="row" style="margin-top:12px">${s>1?'<button class="g" id="w_b">رجوع</button>':''}<button id="w_n">${s===6?'نشر / جدولة':'التالي'}</button></div><small id="w_err" style="color:var(--a)"></small>`;
+  if($('w_b'))$('w_b').onclick=()=>{wSave();W.step--;wShow()}; $('w_n').onclick=s===6?wFinish:wNext;
+  document.querySelectorAll('#wiz .chip[data-c]').forEach(c=>c.onclick=()=>{wSave();W.cat=c.dataset.c;wShow()});
+  if(s===4){const up=()=>{wSave();$('w_q').textContent=W.mode==='queue'?'هينزل في: '+queueTime(W.qt||'18:00').toLocaleString('ar-EG'):''};document.querySelectorAll('#wiz input').forEach(i=>i.onchange=up);up()}
+}
+async function wNext(){
+  wSave();const s=W.step;
+  if(s===1){if(!W.url)return wErr('الصق الرابط.');if(videos.some(v=>v.url===W.url))return wErr('الفيديو ده مضاف قبل كده.');
+    const y=ytId(W.url);if(y){W.thumb=`https://img.youtube.com/vi/${y}/hqdefault.jpg`;try{const j=await (await fetch('https://noembed.com/embed?url='+encodeURIComponent(W.url))).json();if(j.error)return wErr('الفيديو غير متاح (خاص أو محذوف).');W.title=j.title||W.title}catch(_){}}}
+  if(s===2&&!W.title)return wErr('اكتب عنوان.');
+  if(s===3&&!W.cat)W.cat='عام';
+  if(s===4&&W.mode==='at'&&!W.at)return wErr('اختر التاريخ والوقت.');
+  W.step++;wShow();
+}
+async function wFinish(){
+  const t=when(),{error}=await sb.from('videos').insert({url:W.url,title:W.title,description:W.desc||null,thumb:W.thumb||null,category:W.cat||'عام',pinned:!!W.pin,ad_enabled:W.ad!==false,publish_at:t.toISOString()});
+  if(error)return wErr(error.code==='23505'?'الفيديو ده مضاف قبل كده.':error.message);
+  toast(+t>Date.now()+6e4?'تمت الجدولة':'تم النشر');W={step:1,mode:'now',qt:W.qt||'18:00'};wShow();load();
+}
+
+// ---------- إجراءات ----------
+const upd=async(id,o)=>{await sb.from('videos').update(o).eq('id',id);load()};
+const del=async id=>{if(confirm('حذف الفيديو؟')){await sb.from('videos').delete().eq('id',id);load()}};
+const editCat=async id=>{const c=prompt('القسم الجديد؟');if(c){await upd(id,{category:c.trim()})}};
+const restore=async id=>{await sb.from('video_reports').delete().eq('video_id',id);upd(id,{broken:false})};
+async function checkLinks(){toast('جاري فحص الروابط…');let n=0;
+  for(const v of videos.filter(v=>ytId(v.url)&&!v.broken)){try{const j=await (await fetch('https://noembed.com/embed?url='+encodeURIComponent(v.url))).json();if(j.error){await sb.from('videos').update({broken:true}).eq('id',v.id);n++}}catch(_){}}
+  toast(n?`تم إخفاء ${n} فيديو معطل`:'كل الروابط شغالة');load()}
+async function addAd(e){e.preventDefault();await sb.from('ads').insert({name:$('an').value,url:$('au').value,cpc:+$('ac').value||0});$('an').value=$('au').value=$('ac').value='';load()}
+const updAd=async(id,o)=>{await sb.from('ads').update(o).eq('id',id);load()};
+const setCpc=async id=>{const c=prompt('سعر النقرة بالدولار؟');if(c!==null&&!isNaN(+c))updAd(id,{cpc:+c})};
+const delAd=async id=>{if(confirm('حذف الإعلان؟')){await sb.from('ads').delete().eq('id',id);load()}};
+async function saveCfg(e){e.preventDefault();await sb.from('settings').upsert([{key:'ad_enabled',value:$('ae').value},{key:'ad_hourly_limit',value:String($('al').value||5)},{key:'ad_every',value:String($('ev').value||1)},{key:'ad_cooldown_hours',value:String($('cd').value||0)}]);toast('تم حفظ الإعدادات')}
+const ban=async(id,b)=>{if(!b||confirm('حظر الحساب ده؟')){await sb.from('profiles').update({banned:b}).eq('id',id);load()}};
+const hideCm=async(id,h)=>{await sb.from('comments').update({hidden:h}).eq('id',id);load()};
+const delCm=async id=>{await sb.from('comments').delete().eq('id',id);load()};
+async function exportCsv(){
+  toast('جاري التجهيز…');let rows=[],from=0;
+  for(;;){const {data}=await sb.from('events').select('*').order('created_at',{ascending:false}).range(from,from+999);if(!data?.length)break;rows.push(...data);if(data.length<1000||rows.length>=50000)break;from+=1000}
+  const an=Object.fromEntries(ads.map(a=>[a.id,a.name])),q=s=>'"'+String(s??'').replace(/"/g,'""')+'"';
+  const lines=[['الوقت','الحساب','الحدث','الفيديو','الثواني','الإكمال%','الإعلان','المصدر','الجهاز','الدولة'].map(q).join(','),...rows.map(e=>[e.created_at,e.user_name,TYPE[e.type],e.video_title,e.seconds,e.percent,an[e.ad_id],e.source,e.device,e.country].map(q).join(','))];
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\n')],{type:'text/csv;charset=utf-8'}));a.download='vidhub-events.csv';a.click();
+}
+init();
+</script></body></html>

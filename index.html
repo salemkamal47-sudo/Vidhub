@@ -1,0 +1,162 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VidHub — فيديوهات</title><meta name="theme-color" content="#15122a"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg"><link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css"><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700;800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script></head><body>
+<header><h1>Vid<b>Hub</b></h1><div class="row"><a id="adm" href="admin.html" style="display:none;color:var(--ok);align-self:center">لوحة الأدمن</a>
+<span id="who" style="align-self:center;color:var(--m)"></span><button id="authBtn">دخول</button></div></header>
+<main><div class="bar"><input id="q" type="search" placeholder="ابحث عن فيديو…"><select id="so"><option value="new">الأحدث</option><option value="top">الأكثر مشاهدة</option></select></div>
+<div class="bar" id="chips"></div><div id="cont"></div><div id="pin"></div><div id="grid" class="grid"></div><p id="empty" class="empty" style="display:none">مفيش فيديوهات مطابقة.</p></main>
+<footer><a href="privacy.html">سياسة الخصوصية</a><a href="terms.html">شروط الاستخدام</a></footer>
+
+<div id="authM" class="modal"><form class="box sm" id="authF"><h3 id="authT">تسجيل الدخول</h3>
+<input id="nm" placeholder="اسمك" style="display:none"><input id="em" type="email" placeholder="الإيميل" required><input id="pw" type="password" placeholder="كلمة السر (6 أحرف+)" required minlength="6">
+<label id="cons" style="display:none;font-size:.85rem"><input type="checkbox" id="cb" style="padding:0"> أوافق على <a href="terms.html" target="_blank" style="color:var(--ok)">الشروط</a> و<a href="privacy.html" target="_blank" style="color:var(--ok)">سياسة الخصوصية</a></label>
+<div id="cf"></div><button>متابعة</button><button type="button" class="g" id="sw">معنديش حساب</button><small id="err" style="color:var(--a)"></small></form></div>
+<div id="adM" class="modal"><div class="box sm"><h3>قبل الفيديو</h3><p style="color:var(--m);line-height:1.8">هيتفتح إعلان في تبويب جديد. شوفه ثانيتين على الأقل وارجع هنا، وبعدين اضغط على الفيديو تاني وهيشتغل.</p>
+<button id="adGo">افتح الإعلان</button><button class="g" id="adNo">إلغاء</button></div></div>
+<div id="playM" class="modal"><div class="box" style="max-height:94vh;overflow:auto"><div class="row" style="justify-content:space-between"><b id="pt"></b><button class="g" id="close">إغلاق</button></div>
+<div class="player" id="pl"></div>
+<div class="row" style="align-items:center"><button class="g" id="likeB">♥ <span id="lc">0</span></button><label style="font-size:.9rem"><input type="checkbox" id="auto" checked style="padding:0"> تشغيل تلقائي للتالي</label><span id="shr" class="row"></span></div>
+<p id="pd" style="color:var(--m)"></p><h4>فيديوهات مشابهة</h4><div id="rel" class="rel"></div>
+<h4>التعليقات</h4><form class="row" id="cmF"><input id="cmT" maxlength="500" placeholder="اكتب تعليق…" required><button>نشر</button></form><div id="cms"></div></div></div>
+<div id="toast"></div><script src="config.js"></script><script src="common.js"></script>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+let me=null,seen=new Set(),fav=new Set(),liked=new Set(),prog=new Map(),ads=[],cfg={ad_enabled:'true'},videos=[],signup=false,S=null,timer=null,ytp=null,pend=null,away=0,pv=null,q='',cat='الكل',sort='new',capTok='',wid=null;
+const base=()=>({source:ctx.source,device:ctx.device,country:ctx.country,device_id:ctx.did});
+const log=(type,v,extra={})=>sb.from('events').insert({user_id:me.id,user_name:me.name,video_id:v.id,video_title:v.title,type,...base(),...extra});
+const isNew=v=>Date.now()-new Date(v.publish_at)<3*864e5;
+const needsAd=v=>cfg.ad_enabled==='true'&&v.ad_enabled&&ads.length&&!seen.has(v.id);
+
+async function init(){
+  me=await getProfile();
+  if(me?.banned){await sb.auth.signOut();alert('تم إيقاف هذا الحساب.');location.reload();return}
+  $('authBtn').textContent=me?'خروج':'دخول'; $('who').textContent=me?me.name:''; $('adm').style.display=me?.role==='admin'?'':'none';
+  const [st,ad,v]=await Promise.all([sb.from('settings').select('*'),sb.from('ads').select('*').eq('active',true),sb.from('videos').select('*').order('publish_at',{ascending:false})]);
+  (st.data||[]).forEach(r=>cfg[r.key]=r.value); ads=ad.data||[]; videos=v.data||[];
+  if(me){const [s,f,l,p]=await Promise.all([sb.from('ad_seen').select('video_id').eq('user_id',me.id),sb.from('favorites').select('video_id').eq('user_id',me.id),sb.from('likes').select('video_id').eq('user_id',me.id),sb.from('progress').select('*').eq('user_id',me.id)]);
+    seen=new Set((s.data||[]).map(r=>r.video_id));fav=new Set((f.data||[]).map(r=>r.video_id));liked=new Set((l.data||[]).map(r=>r.video_id));(p.data||[]).forEach(r=>prog.set(r.video_id,r))}
+  render();
+  const ch=sb.channel('online',{config:{presence:{key:ctx.did}}});ch.subscribe(s=>{if(s==='SUBSCRIBED')ch.track({n:me?.name||null})});
+  const m=location.hash.match(/v=([\w-]+)/); if(m){const x=videos.find(z=>z.id===m[1]);if(x)clickVideo(x)}
+}
+const card=(v,extra='')=>`<div class="card ${seen.has(v.id)?'ready':''}" data-id="${v.id}" tabindex="0"><img src="${esc(v.thumb||'icon.svg')}" alt="">${isNew(v)?'<span class="new">جديد</span>':''}<button class="fav ${fav.has(v.id)?'on':''}" data-f="${v.id}" aria-label="مفضلة">♥</button><div><b>${esc(v.title)}</b><br><small>${esc(v.category||'عام')} · ${v.plays} مشاهدة · ♥ ${v.likes}</small><br><small>${seen.has(v.id)?'جاهز للتشغيل، اضغط':(needsAd(v)?'قد يسبقه إعلان قصير':'اضغط للتشغيل')}</small>${extra}</div></div>`;
+function render(){
+  const cats=['الكل','المفضلة',...new Set(videos.map(v=>v.category||'عام'))];
+  $('chips').innerHTML=cats.map(c=>`<button class="chip ${c===cat?'on':''}" data-c="${esc(c)}">${esc(c)}</button>`).join('');
+  const filtered=!(cat==='الكل'&&!q);
+  let list=videos.filter(v=>(cat==='الكل'||(cat==='المفضلة'?fav.has(v.id):(v.category||'عام')===cat))&&v.title.toLowerCase().includes(q));
+  if(sort==='top')list=[...list].sort((a,b)=>b.plays-a.plays);
+  const pins=filtered?[]:list.filter(v=>v.pinned); if(!filtered)list=list.filter(v=>!v.pinned);
+  const cont=filtered||!me?[]:[...prog.values()].filter(p=>p.position>5&&!(p.duration&&p.position/p.duration>.95)).sort((a,b)=>new Date(b.updated_at)-new Date(a.updated_at)).map(p=>({v:videos.find(x=>x.id===p.video_id),p})).filter(x=>x.v).slice(0,6);
+  $('cont').innerHTML=cont.length?'<h2 class="sec">كمّل مشاهدة</h2><div class="grid">'+cont.map(x=>card(x.v,`<div class="pb"><i style="width:${x.p.duration?Math.round(x.p.position/x.p.duration*100):10}%"></i></div>`)).join('')+'</div>':'';
+  $('pin').innerHTML=pins.length?'<h2 class="sec">مميز</h2><div class="grid">'+pins.map(v=>card(v)).join('')+'</div>':'';
+  $('empty').style.display=list.length||pins.length?'none':'block';
+  $('grid').innerHTML=(pins.length||cont.length?'':'')+list.map(v=>card(v)).join('');
+  document.querySelectorAll('.chip[data-c]').forEach(b=>b.onclick=()=>{cat=b.dataset.c;render()});
+  document.querySelectorAll('.card').forEach(c=>{const f=()=>clickVideo(videos.find(v=>v.id===c.dataset.id));c.onclick=f;c.onkeydown=e=>e.target===c&&e.key==='Enter'&&f()});
+  document.querySelectorAll('.fav').forEach(b=>b.onclick=e=>{e.stopPropagation();toggleFav(b.dataset.f)});
+}
+$('q').oninput=e=>{q=e.target.value.toLowerCase();render()}; $('so').onchange=e=>{sort=e.target.value;render()};
+function toggleFav(id){
+  if(!me)return openAuth();
+  if(fav.has(id)){fav.delete(id);sb.from('favorites').delete().eq('user_id',me.id).eq('video_id',id).then(()=>{})}else{fav.add(id);sb.from('favorites').insert({user_id:me.id,video_id:id}).then(()=>{})}
+  render();
+}
+
+async function clickVideo(v){
+  if(!me)return openAuth();
+  if(needsAd(v)){
+    const {data:due}=await sb.rpc('ad_due');               // الحد الأقصى بالساعة + كل كام فيديو + فترة الراحة
+    if(due){if(S)stop();pv=v;return $('adM').classList.add('on')}
+  }
+  play(v);
+}
+const pickAd=()=>ads[Math.floor(Math.random()*ads.length)];   // الإعلانات دايماً عشوائية
+$('adNo').onclick=()=>$('adM').classList.remove('on');
+$('adGo').onclick=()=>{
+  const v=pv,a=pickAd(); $('adM').classList.remove('on');
+  const w=window.open(a.url,'_blank'); if(!w)return toast('المتصفح حجب الإعلان. اسمح بالنوافذ المنبثقة وجرب تاني.');
+  w.opener=null; pend={v,a}; away=0;
+  setTimeout(()=>{if(pend&&!away){pend=null;toast('ما قدرناش نتأكد من فتح الإعلان. جرب تاني.')}},3000);
+};
+const goAway=()=>{if(pend&&!away)away=Date.now()};
+function comeBack(){
+  if(!pend||!away)return; const ms=Date.now()-away,p=pend; pend=null; away=0;
+  if(ms<2000)return toast('لازم تشوف الإعلان ثانيتين على الأقل عشان الفيديو يشتغل.');
+  seen.add(p.v.id); render(); sb.from('ad_seen').insert({user_id:me.id,video_id:p.v.id}).then(()=>{});
+  log('ad_click',p.v,{ad_id:p.a.id}); toast('تمام! اضغط على الفيديو تاني لتشغيله.');
+}
+addEventListener('blur',goAway);addEventListener('focus',comeBack);
+document.addEventListener('visibilitychange',()=>document.hidden?goAway():comeBack());
+
+function play(v){
+  if(S)endSession();
+  S={id:crypto.randomUUID(),v,sec:0,on:false,pos:0,max:0,dur:0,el:null}; log('play',v);
+  const p=prog.get(v.id),start=p&&p.position>5&&!(p.duration&&p.position/p.duration>.95)?p.position:0;
+  const box=$('pl'),y=ytId(v.url);
+  if(y){box.innerHTML='<div id="yt"></div>';ytp=new YT.Player('yt',{videoId:y,playerVars:{autoplay:1,start:Math.floor(start)},events:{
+    onStateChange:e=>{if(!S)return;S.on=e.data===1;if(e.data===0)ended()},
+    onError:e=>{if([100,101,150].includes(e.data)){sb.rpc('report_broken',{vid:v.id}).then(()=>{});toast('الفيديو ده مش متاح حالياً')}}}})}
+  else if(/\.(mp4|webm|ogg)(\?|$)/i.test(v.url)){box.innerHTML=`<video controls autoplay src="${esc(v.url)}"></video>`;const el=S.el=box.firstChild;
+    el.onloadedmetadata=()=>{if(start)el.currentTime=start};el.onplay=()=>S.on=true;el.onpause=()=>S.on=false;el.onended=()=>{if(S){S.on=false;ended()}}}
+  else{box.innerHTML=`<iframe src="${esc(v.url)}" allow="autoplay;fullscreen" allowfullscreen></iframe>`;S.on=true}
+  $('playM').classList.add('on'); history.replaceState(null,'','#v='+v.id); timer=setInterval(tick,1000); fillMeta(v);
+}
+function tick(){
+  if(!S)return; try{if(ytp?.getCurrentTime){S.pos=ytp.getCurrentTime();S.dur=ytp.getDuration()}else if(S.el){S.pos=S.el.currentTime;S.dur=S.el.duration||0}}catch(e){}
+  S.max=Math.max(S.max,S.pos||0); if(S.on){S.sec++;if(S.sec%10===0)flush()}
+}
+function flush(){
+  if(!S||!me)return; const pc=S.dur>0?Math.min(100,Math.round(S.max/S.dur*100)):null;
+  if(S.sec>0)sb.from('events').upsert({session_id:S.id,user_id:me.id,user_name:me.name,video_id:S.v.id,video_title:S.v.title,type:'watch',seconds:S.sec,percent:pc,...base()},{onConflict:'session_id'}).then(()=>{});
+  if(S.pos>0){const r={user_id:me.id,video_id:S.v.id,position:Math.floor(S.pos),duration:Math.floor(S.dur||0),updated_at:new Date().toISOString()};prog.set(S.v.id,r);sb.from('progress').upsert(r).then(()=>{})}
+}
+function endSession(){tick();clearInterval(timer);flush();S=null;try{ytp?.destroy()}catch(e){}ytp=null;$('pl').innerHTML=''}
+function stop(){if(S)endSession();$('playM').classList.remove('on');history.replaceState(null,'',location.pathname);render()}
+$('close').onclick=stop; document.addEventListener('visibilitychange',()=>document.hidden&&flush()); addEventListener('pagehide',flush);
+
+const relList=v=>{const same=videos.filter(x=>x.id!==v.id&&(x.category||'عام')===(v.category||'عام')).sort((a,b)=>b.plays-a.plays);return(same.length?same:videos.filter(x=>x.id!==v.id)).slice(0,4)};
+async function ended(){
+  if(!S||!$('auto').checked)return; const n=relList(S.v)[0]; if(!n)return;
+  if(needsAd(n)){const {data:due}=await sb.rpc('ad_due');if(due)return}   // لو التالي محتاج إعلان، بنسيب المستخدم يختار بنفسه
+  play(n);
+}
+function fillMeta(v){
+  $('pt').textContent=v.title;$('pd').textContent=v.description||'';$('lc').textContent=v.likes;$('likeB').classList.toggle('on',liked.has(v.id));
+  const u=encodeURIComponent(location.origin+location.pathname+'#v='+v.id),t=encodeURIComponent(v.title);
+  $('shr').innerHTML=`<a class="chip" target="_blank" rel="noopener" href="https://wa.me/?text=${t}%20${u}">واتساب</a><a class="chip" target="_blank" rel="noopener" href="https://t.me/share/url?url=${u}&text=${t}">تيليجرام</a><button class="chip" id="cp">نسخ الرابط</button>`;
+  $('cp').onclick=()=>{navigator.clipboard?.writeText(decodeURIComponent(u));toast('تم نسخ الرابط')};
+  $('rel').innerHTML=relList(v).map(x=>`<div data-id="${x.id}"><img src="${esc(x.thumb||'icon.svg')}" alt=""><span>${esc(x.title)}</span></div>`).join('')||'<p class="empty">لا يوجد.</p>';
+  document.querySelectorAll('#rel div').forEach(d=>d.onclick=()=>clickVideo(videos.find(z=>z.id===d.dataset.id)));
+  loadComments(v);
+}
+const cmHtml=c=>`<div class="cm"><b>${esc(c.user_name)}</b> <small>${new Date(c.created_at).toLocaleDateString('ar-EG')}</small><br>${esc(c.body)}</div>`;
+async function loadComments(v){
+  $('cms').innerHTML='';const {data}=await sb.from('comments').select('*').eq('video_id',v.id).order('created_at',{ascending:false}).limit(30);
+  if(S&&S.v.id===v.id)$('cms').innerHTML=(data||[]).map(cmHtml).join('')||'<p class="empty">كن أول من يعلّق.</p>';
+}
+$('cmF').onsubmit=async e=>{e.preventDefault();if(!S)return;const body=$('cmT').value.trim();if(!body)return;
+  const {data,error}=await sb.from('comments').insert({video_id:S.v.id,user_id:me.id,user_name:me.name,body}).select().single();
+  if(error)return toast('تعذر نشر التعليق');$('cmT').value='';$('cms').querySelector('.empty')?.remove();$('cms').insertAdjacentHTML('afterbegin',cmHtml(data))};
+$('likeB').onclick=async()=>{if(!S)return;const v=S.v;
+  if(liked.has(v.id)){liked.delete(v.id);v.likes=Math.max(0,v.likes-1);await sb.from('likes').delete().eq('user_id',me.id).eq('video_id',v.id)}
+  else{liked.add(v.id);v.likes++;await sb.from('likes').insert({user_id:me.id,video_id:v.id})}
+  $('lc').textContent=v.likes;$('likeB').classList.toggle('on',liked.has(v.id))};
+
+function openAuth(){$('authM').classList.add('on');
+  if(CFG.TURNSTILE_SITEKEY&&!CFG.TURNSTILE_SITEKEY.startsWith('YOUR')&&window.turnstile&&wid===null)wid=turnstile.render('#cf',{sitekey:CFG.TURNSTILE_SITEKEY,callback:t=>capTok=t,'expired-callback':()=>capTok=''})}
+const capOn=()=>CFG.TURNSTILE_SITEKEY&&!CFG.TURNSTILE_SITEKEY.startsWith('YOUR');
+$('authBtn').onclick=()=>me?sb.auth.signOut().then(()=>location.reload()):openAuth();
+$('authM').onclick=e=>e.target.id==='authM'&&$('authM').classList.remove('on');
+$('sw').onclick=()=>{signup=!signup;$('nm').style.display=signup?'':'none';$('cons').style.display=signup?'':'none';$('authT').textContent=signup?'إنشاء حساب':'تسجيل الدخول';$('sw').textContent=signup?'عندي حساب':'معنديش حساب'};
+$('authF').onsubmit=async e=>{e.preventDefault();$('err').textContent='';
+  if(signup&&!$('cb').checked)return $('err').textContent='لازم توافق على الشروط وسياسة الخصوصية.';
+  if(capOn()&&!capTok)return $('err').textContent='أكمل التحقق الأمني أولاً.';
+  const c={email:$('em').value,password:$('pw').value},cap=capTok?{captchaToken:capTok}:{};
+  const r=signup?await sb.auth.signUp({...c,options:{...cap,data:{name:$('nm').value||c.email.split('@')[0]},emailRedirectTo:location.origin+location.pathname}}):await sb.auth.signInWithPassword({...c,options:cap});
+  if(wid!==null){turnstile.reset(wid);capTok=''}
+  if(r.error)$('err').textContent=r.error.message; else if(signup&&!r.data.session)$('err').textContent='بعتنالك إيميل تأكيد. أكّده وبعدين سجّل دخول.'; else location.reload()};
+init();
+</script></body></html>
