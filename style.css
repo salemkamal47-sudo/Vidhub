@@ -38,3 +38,4 @@ a.chip{color:var(--t);text-decoration:none;border-radius:10px;display:inline-blo
 .cm{padding:8px 0;border-bottom:1px solid var(--s2)}.cm small{color:var(--m)}.alert{background:#4a2238;border:1px solid var(--a);padding:10px 14px;border-radius:10px;margin-bottom:16px}
 footer{text-align:center;color:var(--m);padding:30px 10px;font-size:.9rem}footer a{color:var(--m);margin:0 8px}
 .doc{max-width:760px;margin:auto;padding:24px;line-height:2}.doc h2{margin:20px 0 4px}.doc a{color:var(--ok)}
+input[type=checkbox]{appearance:auto;-webkit-appearance:checkbox;width:24px;height:24px;padding:0;margin:0;margin-inline-end:8px;accent-color:#ff5d8f;vertical-align:middle;flex:none}
